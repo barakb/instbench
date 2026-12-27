@@ -1,0 +1,21 @@
+[package]
+name = "instbench"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Count the instructions and cycles a benchmark spends, and gate changes on them"
+license = "MIT"
+repository = "https://github.com/barakb/instbench"
+readme = "README.md"
+keywords = ["benchmark", "perf", "valgrind", "instructions", "regression"]
+categories = ["development-tools::profiling", "command-line-utilities"]
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+libc = "0.2.192"
+perf-event-open-sys = "7.1.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+toml = "1.2.3"
