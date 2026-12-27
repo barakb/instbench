@@ -9,6 +9,11 @@ repository = "https://github.com/barakb/instbench"
 readme = "README.md"
 keywords = ["benchmark", "perf", "valgrind", "instructions", "regression"]
 categories = ["development-tools::profiling", "command-line-utilities"]
+include = ["/src", "/examples", "/tests", "/README.md", "/LICENSE"]
+
+[package.metadata.docs.rs]
+# Linux only: perf_event_open, sched_setaffinity.
+targets = ["x86_64-unknown-linux-gnu"]
 
 [dependencies]
 anyhow = "1.0.105"

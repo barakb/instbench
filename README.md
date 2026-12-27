@@ -1,5 +1,9 @@
 # instbench
 
+[![crates.io](https://img.shields.io/crates/v/instbench.svg)](https://crates.io/crates/instbench)
+[![docs.rs](https://img.shields.io/docsrs/instbench)](https://docs.rs/instbench)
+[![CI](https://github.com/barakb/instbench/actions/workflows/ci.yml/badge.svg)](https://github.com/barakb/instbench/actions/workflows/ci.yml)
+
 Count the instructions and cycles a benchmark spends, and compare a change
 against its base, on your own machine.
 
@@ -61,7 +65,7 @@ boot.kernel.sysctl."kernel.perf_event_paranoid" = 2;
 ### Ubuntu (and other distributions)
 
 ```sh
-cargo install --git https://github.com/barakb/instbench   # needs Rust 1.88+
+cargo install instbench                                   # needs Rust 1.88+; Linux only
 sudo apt install valgrind                                 # optional: --backend valgrind
 ```
 
@@ -143,7 +147,8 @@ inputs, loading data. Two ways to keep that out of the numbers:
   counts. The `start`/`stop` handshake costs about 360 instructions; use
   `ops` large enough that this is noise. perf backend only.
 
-In Rust, depend on this crate and:
+In Rust, add the crate to the benchmark (`cargo add instbench`, or as a
+dev-dependency for an example or bench target) and:
 
 ```rust
 let mut region = instbench::region::Region::from_env();
