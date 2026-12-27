@@ -1,0 +1,46 @@
+# release-please keeps a release PR open on main: the next version in
+# Cargo.toml and Cargo.lock, and the CHANGELOG, from the Conventional Commit
+# titles merged since the last release (feat: minor while 0.x, fix/perf: patch;
+# build, ci, chore, docs, test, refactor: no release of their own). Merging it
+# tags vX.Y.Z, makes the GitHub release, and publishes the crate.
+name: release-please
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          # A PR opened with the default GITHUB_TOKEN doesn't start CI, so its
+          # required checks would never run. RELEASE_PLEASE_TOKEN (a
+          # fine-grained token: contents and pull requests, read and write, on
+          # this repository) fixes that; without it an admin merges the release
+          # PR past the checks.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag }}
+      - run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

@@ -1,0 +1,12 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Only the Nix flake lock; Dependabot (.github/dependabot.yml) does cargo and GitHub Actions. Titles are Conventional Commits for release-please: build(deps), no release of its own.",
+  "extends": ["config:recommended"],
+  "enabledManagers": ["nix"],
+  "nix": { "enabled": true },
+  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on monday"] },
+  "semanticCommits": "enabled",
+  "semanticCommitType": "build",
+  "semanticCommitScope": "deps",
+  "dependencyDashboard": false
+}

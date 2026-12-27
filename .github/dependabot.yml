@@ -1,0 +1,29 @@
+# Weekly, one grouped PR per ecosystem (as in FalkorDB/FalkorDB), titled as a
+# Conventional Commit so release-please reads it:
+# - cargo: `fix(deps): ...`, a patch release, so users get the update. The
+#   crate has no dev-dependencies; if it gains some, retitle their bumps to
+#   build(deps) as FalkorDB/falkordb-rs's dependabot-title.yml does.
+# - github-actions: `ci(deps): ...`, no release of its own.
+# Renovate (renovate.json) handles only flake.lock, which Dependabot can't.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo-deps:
+        patterns: ["*"]
+    commit-message:
+      prefix: fix
+      include: scope
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+      include: scope

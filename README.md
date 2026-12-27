@@ -225,6 +225,26 @@ for example to record a baseline in a repository.
   --branch-sim=no --trace-children=yes` and sums the instruction counts of
   every process.
 
+## Releases and contributing
+
+Releases are cut by [release-please](https://github.com/googleapis/release-please)
+from Conventional Commit messages, so the title of every pull request matters:
+
+- `main` is protected: changes land through pull requests, squash-merged, and
+  the PR title becomes the commit message. CI (`test`, `nix`) and the PR title
+  check must pass.
+- Title it `type(scope): description`. `feat` makes a minor release (while
+  0.x), `fix` and `perf` a patch release; `build`, `ci`, `chore`, `docs`,
+  `refactor` and `test` wait for the next release. A `!` after the type, or a
+  `BREAKING CHANGE:` footer, marks a breaking change.
+- release-please keeps a release PR open (`chore(main): release X.Y.Z`) with
+  the version bump and the CHANGELOG. Merging it tags `vX.Y.Z`, creates the
+  GitHub release and publishes the crate to crates.io.
+- Bots follow the same rules: Dependabot's weekly Cargo updates are
+  `fix(deps): …` (a patch release, so users get them) and its GitHub Actions
+  updates `ci(deps): …`; Renovate only updates `flake.lock`, as
+  `build(deps): …`.
+
 ## License
 
 MIT
