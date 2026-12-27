@@ -113,7 +113,9 @@ fn allocations_in_a_linked_librarys_constructor_are_counted() {
     let dir = tempfile::tempdir().unwrap();
     let lib = "#include <stdlib.h>\nvoid *kept;\n\
                __attribute__((constructor)) static void init(void) { kept = malloc(12345); }\n";
-    let main = "int main(void) { return 0; }\n";
+    // Using `kept` links the library even under --as-needed (Ubuntu's
+    // default), and fails the run if its constructor didn't run.
+    let main = "extern void *kept;\nint main(void) { return kept ? 0 : 1; }\n";
     if !cc(
         dir.path(),
         &[("lib.c", lib)],
@@ -128,7 +130,6 @@ fn allocations_in_a_linked_librarys_constructor_are_counted() {
             "-L.",
             "-lctor",
             "-Wl,-rpath,$ORIGIN",
-            "-Wl,--no-as-needed",
         ],
     ) {
         return;
