@@ -16,16 +16,27 @@ hardware counters (or, optionally, from valgrind), runs the base and your
 working tree alternately, and fails when instructions per operation grew
 past a threshold.
 
+A real run, on a change to a reply decoder (per decoded value):
+
 ```
-$ instbench compare --base main
-base main (2db4323ad6f1) vs the working tree, 5 runs each, alternating
-benchmark      instr/op base → head    Δ  cycles/op base → head    Δ  verdict
-──────────────────────────────────────────────────────────────────────────────
-decode/lists         306.50 → 215.10  -29.8%        126.80 → 78.10  -38.4%  faster
-decode/nodes             4458 → 4550   +2.1%          1590 → 1601   +0.7%  same
-decode/ints               892 → 931   +4.4%            309 → 312   +1.0%  REGRESSION
-decode/ints grew more than 3% in instructions per op
+$ instbench compare --base origin/feat/graph-r2a-core
+base origin/feat/graph-r2a-core (01ab6f3ae287) vs the working tree, 5 runs each, alternating
+benchmark       instr/op base → head       Δ  cycles/op base → head       Δ     verdict
+───────────────────────────────────────────────────────────────────────────────────────
+decode/ints              1105 → 1140   +3.2%              283 → 303   +7.2%  REGRESSION
+decode/strings           1179 → 1193   +1.2%              310 → 324   +4.5%        same
+decode/doubles           1105 → 1140   +3.2%              283 → 307   +8.6%  REGRESSION
+decode/scalars             729 → 735   +0.8%              195 → 197   +1.1%        same
+decode/lists               555 → 458  -17.4%              152 → 119  -22.1%      faster
+decode/maps              1119 → 1063   -5.0%              343 → 325   -5.4%      faster
+decode/nodes             4902 → 5025   +2.5%            1383 → 1463   +5.8%        same
+decode/deep              1059 → 1148   +8.4%              489 → 294  -39.9%  REGRESSION
+decode/ints, decode/doubles, decode/deep grew more than 3% in instructions per op
 ```
+
+The `ints` and `doubles` rows point at a real cost: the compiler had stopped
+inlining the row loop. `deep` shows the limit of the method: 8% more
+instructions, but 40% fewer cycles.
 
 Instructions are a proxy, not the truth: fewer instructions usually means
 faster, but not when the change trades instructions for cache misses or
@@ -195,7 +206,7 @@ which are still comparable between two versions of your code.)
 | How it counts       | the CPU's hardware counters, on the real run         | simulates the CPU and counts each instruction            |
 | Speed               | native                                              | 20–100× slower                                           |
 | Repeatability       | instructions ±0.01–0.1%; cycles ±1–5%               | exact: the same count every run                          |
-| Same on another machine | no: CPU model, kernel and libc change the count | nearly: same binary, same count on any x86-64            |
+| Same on another machine | no: CPU model, kernel and libc change the count | close, not exact: libc picks CPU-specific routines (`memcpy`, `strlen`) |
 | Cycles, branch misses | yes                                               | no (instructions only)                                   |
 | Needs               | hardware counters: bare metal, `perf_event_paranoid` ≤ 2; most cloud VMs and CI runners have none | valgrind installed; works in any VM or container |
 | Regions             | yes                                                 | no (use `base`)                                          |
