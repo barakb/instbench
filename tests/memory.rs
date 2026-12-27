@@ -1,0 +1,109 @@
+//! Allocation counting, end to end. These need no hardware counters, so they
+//! run everywhere, the Nix build sandbox included.
+
+use std::path::PathBuf;
+
+use instbench::config::Command;
+use instbench::counters::Event;
+use instbench::measure::{self, Backend, Options};
+
+fn spin() -> PathBuf {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_instbench"));
+    let spin = exe.parent().unwrap().join("examples").join("spin");
+    assert!(
+        spin.exists(),
+        "build the examples first: {}",
+        spin.display()
+    );
+    spin
+}
+
+fn options() -> Options {
+    Options {
+        backend: Backend::Perf,
+        cpu: None,
+        layout: instbench::cpu::CpuLayout::detect(),
+        show_output: false,
+        memory_runs: 1,
+    }
+}
+
+fn command(argv: &[&str]) -> Command {
+    Command {
+        argv: argv.iter().map(|s| s.to_string()).collect(),
+        env: Default::default(),
+        cwd: std::env::current_dir().unwrap(),
+    }
+}
+
+/// (allocations, bytes) of one memory run of `spin alloc <count> <bytes> [how]`.
+fn counted(count: u64, bytes: u64, how: Option<&str>) -> (u64, u64) {
+    let spin = spin();
+    let (count, bytes) = (count.to_string(), bytes.to_string());
+    let mut argv = vec![spin.to_str().unwrap(), "alloc", &count, &bytes];
+    argv.extend(how);
+    let c = measure::run_memory(&command(&argv), how == Some("region"), &options()).unwrap();
+    assert!(c.max_rss_kib.is_some_and(|k| k > 0), "{c:?}");
+    (c.values[&Event::Allocs], c.values[&Event::AllocBytes])
+}
+
+#[test]
+fn every_allocation_and_byte_is_counted() {
+    // The difference cancels the runtime's own start-up allocations.
+    let (a1, b1) = counted(1000, 100, None);
+    let (a2, b2) = counted(3000, 100, None);
+    assert_eq!((a2 - a1, b2 - b1), (2000, 200_000));
+}
+
+#[test]
+fn a_region_counts_only_its_own_allocations() {
+    assert_eq!(counted(500, 64, Some("region")), (500, 32_000));
+}
+
+#[test]
+fn an_execd_child_is_counted() {
+    let (a1, b1) = counted(1000, 100, Some("exec"));
+    let (a2, b2) = counted(3000, 100, Some("exec"));
+    assert_eq!((a2 - a1, b2 - b1), (2000, 200_000));
+}
+
+#[test]
+fn a_forked_child_is_counted() {
+    let (a1, b1) = counted(1000, 100, Some("fork"));
+    let (a2, b2) = counted(3000, 100, Some("fork"));
+    assert_eq!((a2 - a1, b2 - b1), (2000, 200_000));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_statically_linked_program_is_refused() {
+    // A freestanding program that only exits: static, so the dynamic loader
+    // (and LD_PRELOAD) never runs.
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("exit.c");
+    let exe = dir.path().join("exit");
+    std::fs::write(
+        &src,
+        "void _start(void) { __asm__ volatile(\"mov $60, %eax\\n xor %edi, %edi\\n syscall\"); }\n",
+    )
+    .unwrap();
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    match std::process::Command::new(&cc)
+        .args(["-static", "-nostdlib", "-o"])
+        .arg(&exe)
+        .arg(&src)
+        .status()
+    {
+        Ok(s) if s.success() => {}
+        other => {
+            eprintln!("skipped: no C compiler to build a static program ({other:?})");
+            return;
+        }
+    }
+    let cmd = command(&[exe.to_str().unwrap()]);
+    let err = measure::run_memory(&cmd, false, &options()).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("didn't load instbench's allocation counter"),
+        "{err:#}"
+    );
+}

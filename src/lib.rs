@@ -10,6 +10,7 @@ pub mod counters;
 pub mod cpu;
 pub mod doctor;
 pub mod measure;
+pub mod memory;
 pub mod region;
 pub mod report;
 pub mod valgrind;

@@ -38,6 +38,7 @@ pub fn run(cmd: &Command, opts: &Options) -> Result<Counts> {
     Ok(Counts {
         values: [(Event::Instructions, instructions)].into(),
         multiplexed: false,
+        max_rss_kib: None,
     })
 }
 
