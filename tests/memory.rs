@@ -60,6 +60,7 @@ fn a_region_counts_only_its_own_allocations() {
     assert_eq!(counted(500, 64, Some("region")), (500, 32_000));
 }
 
+// spin's exec mode closes every inherited descriptor first.
 #[test]
 fn an_execd_child_is_counted() {
     let (a1, b1) = counted(1000, 100, Some("exec"));
@@ -72,6 +73,69 @@ fn a_forked_child_is_counted() {
     let (a1, b1) = counted(1000, 100, Some("fork"));
     let (a2, b2) = counted(3000, 100, Some("fork"));
     assert_eq!((a2 - a1, b2 - b1), (2000, 200_000));
+}
+
+#[test]
+fn a_failing_posix_memalign_leaves_errno_alone() {
+    let spin = spin();
+    measure::run_memory(
+        &command(&[spin.to_str().unwrap(), "errno"]),
+        false,
+        &options(),
+    )
+    .unwrap();
+}
+
+/// Compiles C `sources` (name, text) in `dir` with `args`; false (with a
+/// note) when there is no C compiler.
+fn cc(dir: &std::path::Path, sources: &[(&str, &str)], args: &[&str]) -> bool {
+    for (name, text) in sources {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    match std::process::Command::new(&cc)
+        .args(args)
+        .current_dir(dir)
+        .status()
+    {
+        Ok(s) if s.success() => true,
+        other => {
+            eprintln!("skipped: no C compiler ({other:?})");
+            false
+        }
+    }
+}
+
+#[test]
+fn allocations_in_a_linked_librarys_constructor_are_counted() {
+    // The program's own libraries run their constructors before the
+    // preloaded counter's (libstdc++ allocates its exception pool there).
+    let dir = tempfile::tempdir().unwrap();
+    let lib = "#include <stdlib.h>\nvoid *kept;\n\
+               __attribute__((constructor)) static void init(void) { kept = malloc(12345); }\n";
+    let main = "int main(void) { return 0; }\n";
+    if !cc(
+        dir.path(),
+        &[("lib.c", lib)],
+        &["-shared", "-fPIC", "-o", "libctor.so", "lib.c"],
+    ) || !cc(
+        dir.path(),
+        &[("main.c", main)],
+        &[
+            "-o",
+            "main",
+            "main.c",
+            "-L.",
+            "-lctor",
+            "-Wl,-rpath,$ORIGIN",
+            "-Wl,--no-as-needed",
+        ],
+    ) {
+        return;
+    }
+    let exe = dir.path().join("main");
+    let c = measure::run_memory(&command(&[exe.to_str().unwrap()]), false, &options()).unwrap();
+    assert!(c.values[&Event::AllocBytes] >= 12345, "{c:?}");
 }
 
 #[cfg(target_arch = "x86_64")]

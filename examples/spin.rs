@@ -3,8 +3,10 @@
 //!
 //! - `spin <iterations> [region]` runs a loop;
 //! - `spin alloc <count> <bytes> [region|exec|fork]` makes `count`
-//!   allocations of `bytes` each, in this process, in a child it execs, or
-//!   in a child it forks.
+//!   allocations of `bytes` each, in this process, in a child it execs (with
+//!   every inherited descriptor closed, as Python's `subprocess` does), or in
+//!   a child it forks;
+//! - `spin errno` checks that a failing `posix_memalign` leaves `errno` alone.
 //!
 //! In region mode it does three times the work outside the region (setup
 //! that must not be counted), then the asked-for work inside it.
@@ -39,10 +41,17 @@ fn alloc_mode(mut args: impl Iterator<Item = String>) {
             allocate(3 * count, bytes);
         }
         Some("exec") => {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["alloc", &count.to_string(), &bytes.to_string()])
-                .status()
-                .unwrap();
+            use std::os::unix::process::CommandExt;
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["alloc", &count.to_string(), &bytes.to_string()]);
+            // SAFETY: close_range is async-signal-safe.
+            unsafe {
+                child.pre_exec(|| {
+                    libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32);
+                    Ok(())
+                });
+            }
+            let status = child.status().unwrap();
             assert!(status.success());
         }
         Some("fork") => {
@@ -66,11 +75,30 @@ fn alloc_mode(mut args: impl Iterator<Item = String>) {
     }
 }
 
+/// Exits non-zero unless a failing `posix_memalign` returns ENOMEM and
+/// leaves `errno` as it was, as POSIX requires.
+fn errno_mode() {
+    let mut p = std::ptr::null_mut();
+    // SAFETY: sets this thread's errno, then asks for an impossible block.
+    let (r, after) = unsafe {
+        *libc::__errno_location() = 1234;
+        let r = libc::posix_memalign(&mut p, 64, usize::MAX / 2);
+        (r, *libc::__errno_location())
+    };
+    if r != libc::ENOMEM || after != 1234 {
+        eprintln!("posix_memalign returned {r}, errno {after} (want ENOMEM, 1234)");
+        std::process::exit(1);
+    }
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let first = args.next().expect("spin <iterations> [region]");
     if first == "alloc" {
         return alloc_mode(args);
+    }
+    if first == "errno" {
+        return errno_mode();
     }
     let n: u64 = first.parse().expect("spin <iterations> [region]");
     let region = args.next().as_deref() == Some("region");

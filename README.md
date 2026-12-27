@@ -292,11 +292,14 @@ for example to record a baseline in a repository.
 - `compare` checks the base revision out in a temporary `git worktree`,
   runs the `build` command in both trees, and alternates base and head run
   by run, so a slow drift of the machine affects both alike.
-- `--memory` creates a page of shared memory (`memfd`), preloads the
-  counting library with the page's descriptor in `INSTBENCH_ALLOC`, and
-  sums the page after the run, or between `start` and `stop` for a
-  region. Each thread adds to one of 64 cache-line stripes so threads
-  don't contend. Peak memory comes from `wait4`'s resource usage.
+- `--memory` creates a page of shared memory (a private file in
+  `/dev/shm`), preloads the counting library with the page's path in
+  `INSTBENCH_ALLOC` (a path survives launchers that close inherited
+  descriptors), and sums the page after the run, or between `start` and
+  `stop` for a region. The library maps the page on the first allocation,
+  so allocations in the constructors of the program's own libraries count
+  too. Each thread adds to one of 64 cache-line stripes so threads don't
+  contend. Peak memory comes from `wait4`'s resource usage.
 - The valgrind backend runs `valgrind --tool=cachegrind --cache-sim=no
   --branch-sim=no --trace-children=yes` and sums the instruction counts of
   every process.

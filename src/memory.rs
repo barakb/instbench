@@ -4,10 +4,13 @@
 //! instbench preloads a small library into the benchmark (shim/alloc_shim.c,
 //! built by build.rs and embedded in this binary) that wraps glibc's malloc
 //! family and adds each allocation into a page of shared memory. The page is
-//! a memfd instbench creates and maps too; the benchmark gets its descriptor
-//! in [`ENV`]. Forked children share the mapping and exec'd children map it
-//! again, so the whole process tree adds up, and instbench can read the page
-//! while the benchmark runs, which is how a region's allocations are counted.
+//! a private file (mode 0600, in `/dev/shm` where there is one) that
+//! instbench creates and maps too; the benchmark gets its path in [`ENV`].
+//! A path, not an inherited descriptor: launchers such as Python's
+//! `subprocess` close inherited descriptors but keep the environment.
+//! Forked children share the mapping and exec'd children map the file again,
+//! so the whole process tree adds up, and instbench can read the page while
+//! the benchmark runs, which is how a region's allocations are counted.
 //!
 //! These runs are separate from the instruction runs: the wrappers add
 //! instructions of their own to every allocation.
@@ -17,10 +20,8 @@
 //! than report nothing), and not an allocator compiled into the program
 //! (jemalloc, mimalloc), whose allocations it can't see at all.
 
-use std::fs::File;
 use std::io::Write;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::process::CommandExt;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -31,7 +32,7 @@ use crate::config::Command;
 use crate::counters::Event;
 use crate::measure::{self, Control, Counts, Options};
 
-/// The environment variable that carries the shared page's descriptor.
+/// The environment variable that carries the shared page's path.
 pub const ENV: &str = "INSTBENCH_ALLOC";
 
 /// The shim, as built for this binary.
@@ -70,9 +71,9 @@ impl Allocations {
     }
 }
 
-/// The shared page the shim counts into.
+/// The shared page the shim counts into; its file is removed on drop.
 pub struct Page {
-    fd: OwnedFd,
+    file: tempfile::NamedTempFile,
     words: *const AtomicU64,
 }
 
@@ -83,22 +84,25 @@ unsafe impl Sync for Page {}
 
 impl Page {
     pub fn new() -> Result<Page> {
-        // SAFETY: memfd_create takes a NUL-terminated name.
-        let fd = unsafe { libc::memfd_create(c"instbench-alloc".as_ptr(), libc::MFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error()).context("memfd_create");
-        }
-        // SAFETY: fd is new and owned here.
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        File::from(fd.try_clone()?).set_len(PAGE_BYTES as u64)?;
-        // SAFETY: a shared mapping of the memfd just sized to PAGE_BYTES.
+        // Memory-backed where possible; the name is random and the mode 0600.
+        let builder = || {
+            let mut b = tempfile::Builder::new();
+            b.prefix("instbench-alloc-");
+            b
+        };
+        let file = builder()
+            .tempfile_in("/dev/shm")
+            .or_else(|_| builder().tempfile())
+            .context("creating the allocation page")?;
+        file.as_file().set_len(PAGE_BYTES as u64)?;
+        // SAFETY: a shared mapping of the file just sized to PAGE_BYTES.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 PAGE_BYTES,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_SHARED,
-                fd.as_raw_fd(),
+                file.as_file().as_raw_fd(),
                 0,
             )
         };
@@ -106,7 +110,7 @@ impl Page {
             return Err(std::io::Error::last_os_error()).context("mmap of the allocation page");
         }
         let page = Page {
-            fd,
+            file,
             words: p as *const AtomicU64,
         };
         page.word(0).store(MAGIC, Ordering::Release);
@@ -133,6 +137,11 @@ impl Page {
         total
     }
 
+    /// The page's file, which the shim maps.
+    pub fn path(&self) -> &Path {
+        self.file.path()
+    }
+
     /// How many processes loaded the shim and mapped the page.
     pub fn attached(&self) -> u64 {
         self.word(ATTACHED).load(Ordering::Relaxed)
@@ -149,22 +158,56 @@ impl Drop for Page {
 /// The shim's path on disk, written once per content into the user's cache
 /// directory (`$XDG_CACHE_HOME/instbench` or `~/.cache/instbench`), never a
 /// shared directory, where another user could put a file of that name first.
-/// Where the cache can't be written (a read-only home, a build sandbox), a
-/// private temporary directory for this process holds it.
+/// Where the cache can't be written (a read-only home, a build sandbox) or
+/// its path can't go in `LD_PRELOAD`, a private temporary directory for this
+/// process holds it.
 fn shim_path() -> Result<&'static Path> {
     static PATH: OnceLock<std::result::Result<PathBuf, String>> = OnceLock::new();
     PATH.get_or_init(|| {
-        cache_dir()
-            .and_then(|dir| write_shim(&dir))
-            .or_else(|_| {
+        place_shim([
+            Box::new(cache_dir) as Box<dyn FnOnce() -> Result<PathBuf>>,
+            Box::new(|| {
                 static PRIVATE: OnceLock<tempfile::TempDir> = OnceLock::new();
                 let dir = tempfile::Builder::new().prefix("instbench-").tempdir()?;
-                write_shim(PRIVATE.get_or_init(|| dir).path())
-            })
-            .map_err(|e| format!("{e:#}"))
+                Ok(PRIVATE.get_or_init(|| dir).path().to_path_buf())
+            }),
+        ])
+        .map_err(|e| format!("{e:#}"))
     })
     .as_deref()
     .map_err(|e| anyhow::anyhow!("writing the allocation shim: {e}"))
+}
+
+/// Whether the dynamic loader reads `path` as one `LD_PRELOAD` entry: it
+/// splits the list on spaces and colons, with no way to escape them.
+fn preloadable(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .to_str()
+            .is_some_and(|p| !p.contains([' ', ':', '\t', '\n']))
+}
+
+/// Writes the shim into the first of `dirs` that can be created and gives a
+/// path `LD_PRELOAD` can hold.
+fn place_shim<I>(dirs: I) -> Result<PathBuf>
+where
+    I: IntoIterator<Item = Box<dyn FnOnce() -> Result<PathBuf>>>,
+{
+    let mut tried = Vec::new();
+    for dir in dirs {
+        match dir().and_then(|d| write_shim(&d)) {
+            Ok(path) if preloadable(&path) => return Ok(path),
+            Ok(path) => tried.push(format!(
+                "{}: LD_PRELOAD can't hold a path with spaces or colons",
+                path.display()
+            )),
+            Err(e) => tried.push(format!("{e:#}")),
+        }
+    }
+    bail!(
+        "no place for it ({}); set TMPDIR to a plain path",
+        tried.join("; ")
+    )
 }
 
 fn cache_dir() -> Result<PathBuf> {
@@ -208,18 +251,7 @@ pub fn run(cmd: &Command, region: bool, opts: &Options) -> Result<Counts> {
         Some(other) if !other.is_empty() => format!("{} {other}", shim.display()),
         _ => shim.display().to_string(),
     };
-    let fd = page.fd.as_raw_fd();
-    p.env("LD_PRELOAD", preload).env(ENV, fd.to_string());
-    // SAFETY: fcntl on a descriptor this process owns; allowed between fork
-    // and exec.
-    unsafe {
-        p.pre_exec(move || {
-            if libc::fcntl(fd, libc::F_SETFD, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    p.env("LD_PRELOAD", preload).env(ENV, page.path());
 
     // In a region, the control thread adds up each start-to-stop span.
     let spans = Arc::new(Mutex::new((None::<Allocations>, Allocations::default())));
@@ -307,6 +339,22 @@ mod tests {
         );
         assert_eq!(page.word(0).load(Ordering::Relaxed), MAGIC);
         assert_eq!(page.attached(), 0);
+    }
+
+    #[test]
+    fn the_shim_goes_where_ld_preload_can_name_it() {
+        assert!(!preloadable(Path::new("/home/a b/.cache/x.so")));
+        assert!(!preloadable(Path::new("/srv/c:d/x.so")));
+        assert!(!preloadable(Path::new("relative/x.so")));
+        let top = tempfile::tempdir().unwrap();
+        let (spaced, plain) = (top.path().join("a b"), top.path().join("plain"));
+        let dir = |d: PathBuf| Box::new(move || Ok(d)) as Box<dyn FnOnce() -> Result<PathBuf>>;
+        std::fs::create_dir(&spaced).unwrap();
+        std::fs::create_dir(&plain).unwrap();
+        let path = place_shim([dir(spaced.clone()), dir(plain.clone())]).unwrap();
+        assert_eq!(path.parent(), Some(plain.as_path()));
+        let err = place_shim([dir(spaced)]).unwrap_err();
+        assert!(format!("{err:#}").contains("spaces or colons"), "{err:#}");
     }
 
     #[test]
