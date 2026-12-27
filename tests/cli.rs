@@ -164,9 +164,9 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
-/// A repository whose benchmark runs `spin` with the iteration count in
+/// A repository whose benchmark runs `spin` with the arguments in
 /// `work.txt`; the base commit has `base`, the working tree `head`.
-fn repo(base: u64, head: u64) -> tempfile::TempDir {
+fn repo(base: impl ToString, head: impl ToString) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     std::fs::write(
@@ -183,6 +183,28 @@ fn repo(base: u64, head: u64) -> tempfile::TempDir {
     git(d, &["commit", "-q", "-m", "base"]);
     std::fs::write(d.join("work.txt"), head.to_string()).unwrap();
     dir
+}
+
+#[test]
+fn compare_with_memory_fails_when_allocated_bytes_grow() {
+    if !perf_available() {
+        return;
+    }
+    // Twice the bytes in as many allocations, for about the same instructions.
+    let bigger = repo("alloc 20000 64", "alloc 20000 128");
+    let out = instbench()
+        .args(["compare", "--base", "HEAD", "--memory"])
+        .current_dir(bigger.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("REGRESSION (alloc-bytes)"), "{text}");
 }
 
 #[test]

@@ -18,25 +18,41 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use perf_event_open_sys as sys;
 use serde::{Deserialize, Serialize};
 
-/// A hardware event instbench counts.
+/// Something instbench counts per operation: a hardware event, or (with
+/// `--memory`) an allocation count from [`crate::memory`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Event {
     Instructions,
     Cycles,
     BranchMisses,
+    /// Allocations through the malloc family.
+    Allocs,
+    /// Bytes those allocations asked for.
+    AllocBytes,
 }
 
 impl Event {
     /// Every event, in report order.
-    pub const ALL: [Event; 3] = [Event::Instructions, Event::Cycles, Event::BranchMisses];
+    pub const ALL: [Event; 5] = [
+        Event::Instructions,
+        Event::Cycles,
+        Event::BranchMisses,
+        Event::Allocs,
+        Event::AllocBytes,
+    ];
 
-    fn hardware_id(self) -> u64 {
-        u64::from(match self {
+    /// The events the CPU's counters count.
+    pub const HARDWARE: [Event; 3] = [Event::Instructions, Event::Cycles, Event::BranchMisses];
+
+    fn hardware_id(self) -> Option<u64> {
+        let id = match self {
             Event::Instructions => sys::bindings::PERF_COUNT_HW_INSTRUCTIONS,
             Event::Cycles => sys::bindings::PERF_COUNT_HW_CPU_CYCLES,
             Event::BranchMisses => sys::bindings::PERF_COUNT_HW_BRANCH_MISSES,
-        })
+            Event::Allocs | Event::AllocBytes => return None,
+        };
+        Some(u64::from(id))
     }
 
     /// The event's name in reports.
@@ -45,6 +61,8 @@ impl Event {
             Event::Instructions => "instructions",
             Event::Cycles => "cycles",
             Event::BranchMisses => "branch-misses",
+            Event::Allocs => "allocs",
+            Event::AllocBytes => "alloc-bytes",
         }
     }
 }
@@ -156,7 +174,13 @@ fn open(event: Event, pmu_type: Option<u32>, on_exec: bool, inherit: bool) -> io
     attr.type_ = sys::bindings::PERF_TYPE_HARDWARE;
     attr.size = std::mem::size_of::<sys::bindings::perf_event_attr>() as u32;
     // A hybrid CPU's generic events carry the PMU's type in the high bits.
-    attr.config = event.hardware_id() | (u64::from(pmu_type.unwrap_or(0)) << 32);
+    let id = event.hardware_id().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} isn't a hardware event", event.name()),
+        )
+    })?;
+    attr.config = id | (u64::from(pmu_type.unwrap_or(0)) << 32);
     attr.read_format = u64::from(
         sys::bindings::PERF_FORMAT_TOTAL_TIME_ENABLED
             | sys::bindings::PERF_FORMAT_TOTAL_TIME_RUNNING,

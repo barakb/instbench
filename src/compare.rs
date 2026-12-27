@@ -18,16 +18,31 @@ struct Runs {
 }
 
 impl Runs {
-    fn add(&mut self, config: &Config, bench: &Bench, root: &Path, opts: &Options) -> Result<()> {
+    /// One run of the benchmark and its base: counting instructions, or with
+    /// `memory` allocations.
+    fn add(
+        &mut self,
+        config: &Config,
+        bench: &Bench,
+        root: &Path,
+        opts: &Options,
+        memory: bool,
+    ) -> Result<()> {
+        let run = if memory {
+            measure::run_memory
+        } else {
+            measure::run_once
+        };
+        let what = if memory { " (memory run)" } else { "" };
         let (main, base) = config.commands(bench, root);
         self.main.push(
-            measure::run_once(&main, bench.region, opts)
-                .with_context(|| format!("benchmark {:?}", bench.name))?,
+            run(&main, bench.region, opts)
+                .with_context(|| format!("benchmark {:?}{what}", bench.name))?,
         );
         if let Some(base) = base {
             self.base.push(
-                measure::run_once(&base, false, opts)
-                    .with_context(|| format!("base of benchmark {:?}", bench.name))?,
+                run(&base, false, opts)
+                    .with_context(|| format!("base of benchmark {:?}{what}", bench.name))?,
             );
         }
         Ok(())
@@ -51,7 +66,10 @@ pub fn run(
         .map(|bench| {
             let mut runs = Runs::default();
             for _ in 0..repeat {
-                runs.add(config, bench, root, opts)?;
+                runs.add(config, bench, root, opts, false)?;
+            }
+            for _ in 0..opts.memory_runs {
+                runs.add(config, bench, root, opts, true)?;
             }
             Ok(Row {
                 name: bench.name.clone(),
@@ -191,8 +209,12 @@ pub fn compare(
         .map(|bench| {
             let (mut base, mut head) = (Runs::default(), Runs::default());
             for _ in 0..repeat {
-                base.add(config, bench, base_root, opts)?;
-                head.add(config, bench, head_root, opts)?;
+                base.add(config, bench, base_root, opts, false)?;
+                head.add(config, bench, head_root, opts, false)?;
+            }
+            for _ in 0..opts.memory_runs {
+                base.add(config, bench, base_root, opts, true)?;
+                head.add(config, bench, head_root, opts, true)?;
             }
             Ok(CompareRow {
                 name: bench.name.clone(),

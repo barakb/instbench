@@ -6,6 +6,11 @@
 //! repeat = 5            # runs per benchmark; the minimum counts
 //! threshold = 3.0       # compare fails above +3% instructions per op
 //! cpu = 2               # pin here; default: the last P-core of a hybrid CPU
+//! memory = true         # also count allocations (separate runs, see crate::memory)
+//!
+//! [settings.gate]        # when compare fails on allocations (per op)
+//! allocs = { pct = 5.0 }
+//! alloc_bytes = { pct = 10.0, floor = 64.0, steep = 8.0, steep_floor = 8.0 }
 //!
 //! [[bench]]
 //! name = "decode 3000 ints"
@@ -31,6 +36,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
 use crate::measure::Backend;
+use crate::report::{Gate, Gates};
 
 /// The parsed file.
 #[derive(Debug, Deserialize)]
@@ -56,6 +62,15 @@ pub struct Settings {
     pub cpu: Option<usize>,
     #[serde(default)]
     pub backend: Backend,
+    /// Also count allocations, in runs of their own.
+    #[serde(default)]
+    pub memory: bool,
+    /// Memory runs per benchmark: allocation counts move far less between
+    /// runs than instructions, so fewer are needed.
+    #[serde(default = "default_memory_repeat")]
+    pub memory_repeat: usize,
+    #[serde(default)]
+    pub gate: GateSettings,
 }
 
 impl Default for Settings {
@@ -66,8 +81,55 @@ impl Default for Settings {
             threshold: default_threshold(),
             cpu: None,
             backend: Backend::default(),
+            memory: false,
+            memory_repeat: default_memory_repeat(),
+            gate: GateSettings::default(),
         }
     }
+}
+
+impl Settings {
+    /// The gates `compare` applies; `threshold` overrides the instructions'
+    /// growth bound.
+    pub fn gates(&self, threshold: Option<f64>) -> Gates {
+        Gates {
+            instructions: Gate::pct(threshold.unwrap_or(self.threshold)),
+            allocs: self.gate.allocs,
+            alloc_bytes: self.gate.alloc_bytes,
+        }
+    }
+}
+
+/// `[settings.gate]`: when allocation counts fail `compare`. The floors are
+/// per op. Instructions use `settings.threshold`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GateSettings {
+    #[serde(default = "default_allocs_gate")]
+    pub allocs: Gate,
+    #[serde(default = "default_alloc_bytes_gate")]
+    pub alloc_bytes: Gate,
+}
+
+impl Default for GateSettings {
+    fn default() -> Self {
+        GateSettings {
+            allocs: default_allocs_gate(),
+            alloc_bytes: default_alloc_bytes_gate(),
+        }
+    }
+}
+
+fn default_memory_repeat() -> usize {
+    3
+}
+
+fn default_allocs_gate() -> Gate {
+    Gate::pct(5.0)
+}
+
+fn default_alloc_bytes_gate() -> Gate {
+    Gate::pct(10.0)
 }
 
 fn default_repeat() -> usize {
@@ -141,6 +203,9 @@ impl Config {
     fn check(&self) -> Result<()> {
         if self.settings.repeat == 0 {
             bail!("settings.repeat must be at least 1");
+        }
+        if self.settings.memory_repeat == 0 {
+            bail!("settings.memory_repeat must be at least 1");
         }
         let mut names = std::collections::BTreeSet::new();
         for b in &self.benches {
@@ -223,6 +288,9 @@ repeat = 5        # runs per benchmark; the minimum of each count is kept
 threshold = 3.0   # compare fails when instructions per op grow more than this (%)
 # cpu = 2         # pin benchmarks here; default: the last P-core of a hybrid CPU
 # backend = "valgrind"
+# memory = true   # also count allocations and bytes per op, and peak memory
+# PYTHONMALLOC=malloc, RAYON_NUM_THREADS=4 and the like go in a bench's env:
+# allocations follow the allocator and the thread count.
 
 [[bench]]
 name = "example"
@@ -243,6 +311,40 @@ mod tests {
         assert_eq!(c.benches.len(), 1);
         assert_eq!(c.settings.repeat, 5);
         assert_eq!(c.settings.backend, Backend::Perf);
+    }
+
+    #[test]
+    fn memory_gates_default_and_parse() {
+        let bench = "[[bench]]\nname='a'\ncmd=['x']\n";
+        let d = Config::parse(bench).unwrap().settings.gates(None);
+        assert_eq!(
+            (d.instructions, d.allocs, d.alloc_bytes),
+            (Gate::pct(3.0), Gate::pct(5.0), Gate::pct(10.0))
+        );
+        // The README's example.
+        let c = Config::parse(&format!(
+            "[settings]\nmemory = true\nmemory_repeat = 3\n\n[settings.gate]\nallocs = {{ pct = 5.0 }}\n\
+             alloc_bytes = {{ pct = 10.0, floor = 64.0, steep = 8.0, steep_floor = 8.0 }}\n{bench}"
+        ))
+        .unwrap();
+        assert!(c.settings.memory);
+        let g = c.settings.gates(Some(1.0));
+        assert_eq!(g.instructions, Gate::pct(1.0));
+        assert_eq!(
+            g.alloc_bytes,
+            Gate {
+                pct: 10.0,
+                floor: 64.0,
+                steep: Some(8.0),
+                steep_floor: 8.0
+            }
+        );
+        assert!(
+            Config::parse(&format!(
+                "[settings.gate]\nallocs = {{ pc = 5.0 }}\n{bench}"
+            ))
+            .is_err()
+        );
     }
 
     #[test]

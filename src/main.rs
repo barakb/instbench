@@ -39,7 +39,8 @@ enum Cmd {
         build: bool,
     },
     /// Measure the benchmarks in a base revision and in the working tree,
-    /// and fail when instructions per op grew past the threshold.
+    /// and fail when instructions (or, with --memory, allocations) per op
+    /// grew past their gates.
     Compare {
         #[command(flatten)]
         common: Common,
@@ -94,6 +95,10 @@ struct How {
     /// Show the benchmark's output.
     #[arg(long, short)]
     verbose: bool,
+    /// Also count allocations, allocated bytes and peak memory, in runs of
+    /// their own (glibc programs; see the README). Default settings.memory.
+    #[arg(long)]
+    memory: bool,
 }
 
 #[derive(Args)]
@@ -167,9 +172,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 env: Default::default(),
                 cwd: std::env::current_dir()?,
             };
-            let runs = (0..repeat.max(1))
+            let mut runs = (0..repeat.max(1))
                 .map(|_| measure::run_once(&cmd, region, &opts))
                 .collect::<Result<Vec<_>>>()?;
+            for _ in 0..opts.memory_runs {
+                runs.push(measure::run_memory(&cmd, region, &opts)?);
+            }
             let rows = [Row {
                 name: command.join(" "),
                 sample: measure::summarize(&runs, &[], ops),
@@ -218,21 +226,27 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 &tree.commit[..12.min(tree.commit.len())],
             );
             let rows = compare::compare(&config, &benches, &base_root, &root, repeat, &opts)?;
-            let threshold = threshold.unwrap_or(config.settings.threshold);
-            print!("{}", report::compare_table(&rows, threshold));
+            let gates = config.settings.gates(threshold);
+            print!("{}", report::compare_table(&rows, &gates));
             write_outputs(&common, &rows, report::compare_csv(&rows))?;
-            let regressed: Vec<&str> = rows
+            let regressed: Vec<String> = rows
                 .iter()
-                .filter(|r| r.regressed(threshold))
-                .map(|r| r.name.as_str())
+                .filter_map(|r| {
+                    let crossed = r.crossed(&gates);
+                    (!crossed.is_empty()).then(|| {
+                        let names: Vec<&str> = crossed.iter().map(|e| e.name()).collect();
+                        format!("{} ({})", r.name, names.join(", "))
+                    })
+                })
                 .collect();
             if regressed.is_empty() {
-                println!("no benchmark grew more than {threshold}% in instructions per op");
+                println!("no benchmark crossed a gate");
                 Ok(ExitCode::SUCCESS)
             } else {
                 println!(
-                    "{} grew more than {threshold}% in instructions per op",
-                    regressed.join(", ")
+                    "crossed a gate: {} (instructions: +{}% per op)",
+                    regressed.join(", "),
+                    gates.instructions.pct
                 );
                 Ok(if no_fail {
                     ExitCode::SUCCESS
@@ -287,11 +301,18 @@ fn options(how: &How, config: Option<&Config>) -> Result<Options> {
             .or(config.and_then(|c| c.settings.cpu))
             .or(layout.default_cpu)
     };
+    let memory = how.memory || config.is_some_and(|c| c.settings.memory);
+    let memory_runs = match (memory, config) {
+        (false, _) => 0,
+        (true, Some(c)) => c.settings.memory_repeat,
+        (true, None) => 3,
+    };
     Ok(Options {
         backend,
         cpu,
         layout,
         show_output: how.verbose,
+        memory_runs,
     })
 }
 

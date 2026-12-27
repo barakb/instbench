@@ -14,7 +14,8 @@ program executes barely moves (0.01–0.1% here), so a change of a few
 percent is visible on the first try. instbench reads it from the CPU's
 hardware counters (or, optionally, from valgrind), runs the base and your
 working tree alternately, and fails when instructions per operation grew
-past a threshold.
+past a threshold. With `--memory` it also counts allocations and allocated
+bytes per operation, and fails when those grow.
 
 A real run, on a change to a reply decoder (per decoded value):
 
@@ -76,7 +77,7 @@ boot.kernel.sysctl."kernel.perf_event_paranoid" = 2;
 ### Ubuntu (and other distributions)
 
 ```sh
-cargo install instbench                                   # needs Rust 1.88+; Linux only
+cargo install instbench                                   # needs Rust 1.88+ and a C compiler (gcc); Linux only
 sudo apt install valgrind                                 # optional: --backend valgrind
 ```
 
@@ -199,6 +200,65 @@ mark(pipes, b"stop")
 (For an interpreted language this counts the interpreter's instructions,
 which are still comparable between two versions of your code.)
 
+## Memory
+
+`--memory` (or `memory = true` in `[settings]`) adds runs that count, per
+operation, how many allocations the benchmark makes (`allocs/op`) and how
+many bytes they ask for (`alloc B/op`), and shows each run's peak resident
+memory (`max RSS`, the largest process, for the whole run):
+
+```
+$ instbench exec --memory --ops 500 --region -- ./target/debug/examples/spin alloc 500 64 region
+benchmark                                         instr/op  cycles/op   IPC  br-miss/op  spread  allocs/op  alloc B/op   max RSS
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+./target/debug/examples/spin alloc 500 64 region       330      84.11  3.92        0.04   0.00%       1.00       64.00  2248 KiB
+```
+
+Allocation counts don't depend on timing, so like instructions they repeat
+from run to run, and `compare` gates them: by default it fails when
+allocations per op grow more than 5% or allocated bytes more than 10%. Peak
+memory moves with page timing and is shown, not gated. The gates follow
+FalkorDB's benchmark gate and take an absolute floor, so tiny values don't
+fail on noise, and an optional steep tier for large jumps below the floor:
+
+```toml
+[settings]
+memory = true
+memory_repeat = 3   # memory runs per benchmark (default 3)
+
+[settings.gate]
+allocs = { pct = 5.0 }
+# Fails above +10% and +64 bytes per op, or above 8x and +8 bytes per op.
+alloc_bytes = { pct = 10.0, floor = 64.0, steep = 8.0, steep_floor = 8.0 }
+```
+
+The memory runs are separate from the instruction runs: counting adds
+instructions to every allocation. `region` and `base` work for them too:
+a region counts only the allocations between its `start` and `stop`.
+
+instbench counts through a small library it preloads (`LD_PRELOAD`) that
+wraps glibc's `malloc` family (`malloc`, `calloc`, `realloc`, `free`,
+`posix_memalign` and the rest) and adds into memory shared with instbench.
+It sees every process the benchmark starts, forked or exec'd. Limits:
+
+- **glibc's malloc only.** A program with its own allocator compiled in
+  (jemalloc, mimalloc, tcmalloc as a Rust `#[global_allocator]` or linked
+  statically) allocates without going through it, and so does memory taken
+  directly with `mmap`. Measure such a program with its allocator swapped
+  for the system one, or count with the allocator's own statistics.
+- **A statically linked program**, or one that clears `LD_PRELOAD`, can't
+  be counted. When no process of the benchmark loaded the library, the run
+  fails instead of reporting zero.
+- **Interpreters with their own pools:** run Python with
+  `PYTHONMALLOC=malloc` (in the benchmark's `env`), or it serves small
+  objects from its own arenas.
+- **Thread counts change allocations:** thread pools and per-thread caches
+  allocate per thread, so pin the count (`RAYON_NUM_THREADS`,
+  `TOKIO_WORKER_THREADS`, ...) in the benchmark's `env`, or the base and
+  head runs can differ on a machine with another core count.
+- Allocated bytes are what the program asked for, not what the allocator
+  reserved: rounding and fragmentation aren't counted.
+
 ## perf or valgrind
 
 |                     | perf (default)                                      | valgrind (`--backend valgrind`)                          |
@@ -232,6 +292,14 @@ for example to record a baseline in a repository.
 - `compare` checks the base revision out in a temporary `git worktree`,
   runs the `build` command in both trees, and alternates base and head run
   by run, so a slow drift of the machine affects both alike.
+- `--memory` creates a page of shared memory (a private file in
+  `/dev/shm`), preloads the counting library with the page's path in
+  `INSTBENCH_ALLOC` (a path survives launchers that close inherited
+  descriptors), and sums the page after the run, or between `start` and
+  `stop` for a region. The library maps the page on the first allocation,
+  so allocations in the constructors of the program's own libraries count
+  too. Each thread adds to one of 64 cache-line stripes so threads don't
+  contend. Peak memory comes from `wait4`'s resource usage.
 - The valgrind backend runs `valgrind --tool=cachegrind --cache-sim=no
   --branch-sim=no --trace-children=yes` and sums the instruction counts of
   every process.
