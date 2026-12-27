@@ -21,7 +21,7 @@ jobs:
       tag: ${{ steps.release.outputs.tag_name }}
     steps:
       - id: release
-        uses: googleapis/release-please-action@v4
+        uses: googleapis/release-please-action@v5
         with:
           # A PR opened with the default GITHUB_TOKEN doesn't start CI, so its
           # required checks would never run. RELEASE_PLEASE_TOKEN (a
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: crates-io
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.release-please.outputs.tag }}
       - run: cargo publish --locked
